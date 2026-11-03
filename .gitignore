@@ -1,0 +1,8 @@
+*.bin
+build/
+.gradle/
+.cxx/
+local.properties
+app/libs/*.aar
+app/src/main/assets/diar/*.onnx
+*.wav
