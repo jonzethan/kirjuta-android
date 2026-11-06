@@ -8,6 +8,13 @@
 #define TAG "KirjutaNative"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
 
+// Lubab ainult ühe kodeerija käivituse. Muidu teeb whisper.cpp tüki lõpuosa (mida mudel ei
+// kirjutanud) jaoks uue täis 30 s akna (~2x aeg); TÄPSUSTA liidab selle osa hoopis järgmise aknaga.
+static bool only_first_encode(struct whisper_context *ctx, struct whisper_state *state, void *user_data) {
+    int *n = (int *) user_data;
+    return (*n)++ == 0;
+}
+
 JNIEXPORT jlong JNICALL
 Java_ee_kirjuta_offline_engine_WhisperNative_nativeInit(JNIEnv *env, jclass clazz, jstring path) {
     const char *p = (*env)->GetStringUTFChars(env, path, NULL);
@@ -28,7 +35,7 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeFree(JNIEnv *env, jclass claz
 // Tagastab UTF-8 baidid (mitte jstring), et poolikud mitmebaidised märgid ei kukutaks JNI-d.
 JNIEXPORT jbyteArray JNICALL
 Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclass clazz, jlong ptr,
-                                                             jfloatArray audio, jint threads, jint audio_ctx, jstring lang, jint beam) {
+                                                             jfloatArray audio, jint threads, jint audio_ctx, jstring lang, jint beam, jboolean single_pass) {
     struct whisper_context *ctx = (struct whisper_context *) ptr;
     if (!ctx) return NULL;
     const jsize n = (*env)->GetArrayLength(env, audio);
@@ -56,6 +63,11 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclas
     p.print_special = false;
     p.suppress_blank = true;
     p.audio_ctx = audio_ctx;
+    int encodes = 0;
+    if (single_pass) {
+        p.encoder_begin_callback = only_first_encode;
+        p.encoder_begin_callback_user_data = &encodes;
+    }
 
     const int rc = whisper_full(ctx, p, data, n);
     (*env)->ReleaseFloatArrayElements(env, audio, data, JNI_ABORT);

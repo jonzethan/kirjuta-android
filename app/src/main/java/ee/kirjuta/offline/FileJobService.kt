@@ -46,7 +46,8 @@ class FileJobService : Service() {
         private const val ACTION_DIARIZE = "ee.kirjuta.offline.DIARIZE"
         private const val CHANNEL = "jobs"
         private const val NOTIF_ID = 2
-        private const val WINDOW = 28 * SAMPLE_RATE
+        private const val WINDOW = 30 * SAMPLE_RATE
+        private const val MIN_ADVANCE = 3L * SAMPLE_RATE
 
         /** speakers: Diarizer.OFF (0) = ei erista, Diarizer.AUTO (-1), või täpne arv. */
         fun import(ctx: Context, uri: Uri, lang: String, speakers: Int) = ContextCompat.startForegroundService(
@@ -152,23 +153,24 @@ class FileJobService : Service() {
                     len = remaining.toInt()
                     samples = wav.read(pos, len)
                 } else {
-                    // jaga ülejäänu võrdseteks tükkideks, lõika vaikseimast kohast sihtpikkuse ümber
-                    val n = ((remaining + WINDOW - 1) / WINDOW).toInt()
-                    val target = (remaining / n).toInt()
-                    val hi = minOf(WINDOW, target + 3 * SAMPLE_RATE)
-                    samples = wav.read(pos, hi)
-                    len = quietestCut(samples, target - 3 * SAMPLE_RATE, hi)
+                    // täis aken, lõpp vaikseimast kohast viimase 4 s sees
+                    samples = wav.read(pos, WINDOW)
+                    len = quietestCut(samples, WINDOW - 4 * SAMPLE_RATE, WINDOW)
                     samples = samples.copyOf(len)
                 }
                 val floats = FloatArray(samples.size) { samples[it] / 32768f }
                 val offsetMs = pos * 1000 / SAMPLE_RATE
-                for (p in Engine.transcribe(floats, lang, accurate = true)) {
+                val w = Engine.transcribeWindow(floats, lang)
+                for (p in w.pieces) {
                     if (p.text.equals(lastText, ignoreCase = true)) continue
                     val seg = Segment(offsetMs + p.t0, offsetMs + p.t1, p.text)
                     Sessions.appendSegment(dir, seg)
                     lastText = p.text
                 }
-                pos += len
+                // Mudel jätab poolelioleva viimase lause sageli kirjutamata ja lõpetab varem.
+                // Jätka järgmist akent sealt (nagu Whisper ise), mitte uue täisaknaga ainult sabale.
+                val end = w.endMs * SAMPLE_RATE / 1000
+                pos += if (end >= MIN_ADVANCE && end < len - SAMPLE_RATE) end else len.toLong()
                 progress(Job(dir, title, Job.TRANSCRIBE, pos.toFloat() / total))
             }
         }
