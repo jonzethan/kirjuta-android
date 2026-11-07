@@ -30,6 +30,19 @@ import androidx.compose.ui.graphics.toArgb
 import java.io.File
 
 class MainActivity : ComponentActivity() {
+    companion object {
+        /** Kas äpi aken on ees (siis mudelit mälust ei vabastata). */
+        @Volatile var visible = false
+    }
+
+    override fun onStart() { super.onStart(); visible = true }
+    override fun onStop() { super.onStop(); visible = false }
+
+    override fun onNewIntent(intent: android.content.Intent?) {
+        super.onNewIntent(intent)
+        intent?.getStringExtra("dict_test")?.let { ee.kirjuta.offline.dictation.Dictation.start(this, File(it)) }
+    }
+
     /** Tühjenda eelmise salvestise tekst kohe, et uus ekraan oleks puhas. */
     private fun startRecording() {
         AppState.update { it.copy(recording = true, finishing = false, segments = emptyList(), elapsedMs = 0, sessionDir = null, error = null) }
@@ -43,6 +56,8 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && AppState.state.value.job == null) {
             Thread { ee.kirjuta.offline.data.Sessions.emptyTrash(applicationContext) }.start()
         }
+        // test: adb shell am start -n ee.kirjuta.offline/.MainActivity --es dict_test /sdcard/.../fail.wav
+        intent?.getStringExtra("dict_test")?.let { ee.kirjuta.offline.dictation.Dictation.start(this, File(it)) }
         window.statusBarColor = K.Bg.toArgb()
         window.navigationBarColor = K.Bg.toArgb()
 
@@ -89,7 +104,8 @@ class MainActivity : ComponentActivity() {
                     s.modelFile == null && !s.recording -> ModelMissingScreen(onImported = { modelCheck++ })
                     screen == "live" -> LiveScreen(onStop = toggle, onBack = { screen = "home" }, onOpen = { screen = it })
                     screen is File -> SessionDetailScreen(screen as File, onBack = { screen = "home" })
-                    else -> HomeScreen(onRecord = toggle, onOpen = { screen = it }, onOpenLive = { screen = "live" })
+                    screen == "dict" -> ee.kirjuta.offline.ui.DictationScreen(onBack = { screen = "home" })
+                    else -> HomeScreen(onRecord = toggle, onOpen = { screen = it }, onOpenLive = { screen = "live" }, onDictation = { screen = "dict" })
                 }
             }
         }

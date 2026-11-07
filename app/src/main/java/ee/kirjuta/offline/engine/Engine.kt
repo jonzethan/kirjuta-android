@@ -13,8 +13,10 @@ object WhisperNative {
 
     @JvmStatic external fun nativeInit(path: String): Long
     @JvmStatic external fun nativeFree(ptr: Long)
-    @JvmStatic external fun nativeTranscribe(ptr: Long, audio: FloatArray, threads: Int, audioCtx: Int, lang: String, beam: Int, singlePass: Boolean): ByteArray?
+    @JvmStatic external fun nativeTranscribe(ptr: Long, audio: FloatArray, threads: Int, audioCtx: Int, lang: String, beam: Int, singlePass: Boolean, maxTokens: Int, tempInc: Float): ByteArray?
     @JvmStatic external fun nativeSystemInfo(): String
+    /** true = katkesta käimasolev whisper_full (tagastab tühja tulemuse). */
+    @JvmStatic external fun nativeSetAbort(on: Boolean)
 }
 
 /** Üks Whisperi kontekst, kõik kutsed ühel lõimel (whisper.cpp nõue). */
@@ -42,6 +44,15 @@ object Engine {
         ptr != 0L
     }
 
+    /** Vabasta mudel (~500 MB): HyperOS lõpetab suure taustaprotsessi ja hõlbustusteenus jääb siis surnuks. */
+    suspend fun unload() = withContext(dispatcher) {
+        if (ptr != 0L) {
+            WhisperNative.nativeFree(ptr); ptr = 0L
+            ee.kirjuta.offline.data.AppLog.i(TAG, "model $modelName unloaded")
+            modelName = null
+        }
+    }
+
     /**
      * Akna pikkus (audio_ctx) tüki pikkuse järgi: lühike tükk = kiire kodeerija.
      * 1500 = 30 s. Alla ~400 läheb mudel segadusse, seega vähemalt 640.
@@ -63,19 +74,37 @@ object Engine {
      */
     suspend fun transcribe(samples: FloatArray, lang: String): List<Piece> = transcribeImpl(samples, lang, accurate = false).pieces
 
+    /**
+     * Dikteerimine: [final] = lõplik lause (temperature_inc 0.2, eelarve sek*12+40),
+     * muidu jooksev tekst (eelarve sek*10+30). Greedy, aken min 384.
+     */
+    suspend fun transcribeDictation(samples: FloatArray, lang: String, final: Boolean): List<Piece> {
+        val seconds = samples.size / 16000.0
+        // Telefonis on kodeerija aeg ~5 ms aknaühiku kohta (768 → ~4 s): lühike lause väiksema aknaga.
+        // Mõõdetud (7.11): 1,4 s „Send it.“ – 768 andis „Sajad.“, 384 ja 256 õigesti „Send it.“
+        val ctx = (seconds * 50 + if (final) 250 else 200).toInt().coerceAtLeast(384).let { if (it >= 1500) 0 else it }
+        val budget = if (final) (seconds * 12 + 40).toInt() else (seconds * 10 + 30).toInt()
+        return transcribeImpl(samples, lang, accurate = false, ctxOverride = ctx, maxTokens = budget,
+            tempInc = if (final) 0.5f else 0f /* telefonis max 3 katset (Macis 0.2) */, log = final).pieces
+    }
+
     /** Täpne režiim: ainult üks kodeerija käivitus; kutsuja jätkab järgmist akent kohast [Window.endMs]. */
     suspend fun transcribeWindow(samples: FloatArray, lang: String): Window = transcribeImpl(samples, lang, accurate = true)
 
-    private suspend fun transcribeImpl(samples: FloatArray, lang: String, accurate: Boolean): Window = withContext(dispatcher) {
+    private suspend fun transcribeImpl(
+        samples: FloatArray, lang: String, accurate: Boolean,
+        ctxOverride: Int? = null, maxTokens: Int = 0, tempInc: Float = 0f, log: Boolean = true,
+    ): Window = withContext(dispatcher) {
         check(ptr != 0L) { "Mudel pole laaditud" }
+        if (ctxOverride == null) WhisperNative.nativeSetAbort(false) // dikteerimise katkestus ei tohi siia jääda
         val seconds = samples.size / 16000.0
         // täpne: täis aken pikkadele tükkidele; lühikesele (nt kogu fail < 20 s) piisava varuga lühem aken
-        val ctx = if (accurate) {
+        val ctx = ctxOverride ?: if (accurate) {
             if (seconds >= 20.0) 0 else (seconds * 50 + 400).toInt().coerceAtLeast(768).let { if (it >= 1500) 0 else it }
         } else audioCtxFor(seconds)
         val beam = if (accurate) 2 else 1
         val t0 = System.currentTimeMillis()
-        val raw = WhisperNative.nativeTranscribe(ptr, samples, THREADS, ctx, lang, beam, accurate)?.toString(Charsets.UTF_8) ?: ""
+        val raw = WhisperNative.nativeTranscribe(ptr, samples, THREADS, ctx, lang, beam, accurate, maxTokens, tempInc)?.toString(Charsets.UTF_8) ?: ""
         val pieces = ArrayList<Piece>()
         val seen = HashSet<String>()
         var cleaned = false
@@ -91,7 +120,7 @@ object Engine {
         }
         // kogu tüki ulatuses korduvad laused (mudel kordab vahel eelmist lõiku)
         val ms = System.currentTimeMillis() - t0
-        ee.kirjuta.offline.data.AppLog.i(TAG, "chunk %.1f s ctx=%d beam=%d lang=%s took %d ms rtf=%.2f%s%s".format(
+        if (log) ee.kirjuta.offline.data.AppLog.i(TAG, "chunk %.1f s ctx=%d beam=%d lang=%s took %d ms rtf=%.2f%s%s".format(
             seconds, ctx, beam, lang, ms, ms / 1000.0 / seconds,
             if (accurate) " end=%.1f".format(endMs / 1000.0) else "", if (cleaned) " cleaned" else ""))
         Window(pieces, endMs)

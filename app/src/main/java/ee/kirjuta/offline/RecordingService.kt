@@ -83,6 +83,10 @@ class RecordingService : Service() {
         startForeground(NOTIF_ID, notification("Salvestab ja kirjutab…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
 
         val model = ModelStore.find(this)
+        if (AppState.state.value.dictating) {
+            AppState.update { it.copy(error = "Dikteerimine käib – lõpeta see enne salvestamist", recording = false) }
+            shutdown(); return
+        }
         if (AppState.state.value.job != null) {
             AppState.update { it.copy(error = "Faili kirjutamine käib – oota, kuni see lõpeb", recording = false) }
             shutdown(); return

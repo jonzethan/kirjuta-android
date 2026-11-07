@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">Kirjuta</string>
+    <string name="a11y_label">Kirjuta – dikteerimine</string>
+    <string name="a11y_summary">Helitugevus üles + alla korraga: räägi ja tekst läheb aktiivsesse lahtrisse</string>
+    <string name="a11y_description">Kirjuta dikteerimine: vajuta korraga helitugevuse üles- ja allaklahvi, räägi, ja tekst kirjutatakse lahtrisse, kus kursor on (Messenger, WhatsApp, brauser…). Ütle „saada“, et sõnum saata, või „lõpeta“, et lõpetada. Kõnetuvastus töötab telefonis ilma internetita; heli ega teksti ei saadeta kuhugi. Teenus loeb fookuses oleva tekstilahtri sisu ja vajutab saatmisnuppu ainult dikteerimise ajal.</string>
 </resources>

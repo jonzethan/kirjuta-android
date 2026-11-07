@@ -79,7 +79,14 @@ class WavWriter(file: File) : Closeable {
  * - tükk >= MAX_MS -> lõika vaikseima koha pealt viimase 4 s sees
  * - ainult vaikus -> visatakse ära (ei koorma mudelit)
  */
-class Chunker(private val emit: (Chunk) -> Unit) {
+class Chunker(
+    private val minMs: Int = MIN_MS,
+    private val pauseMs: Int = PAUSE_MS,
+    private val maxMs: Int = MAX_MS,
+    /** Vähim kõne hulk tükis. Dikteerimisel 200 ms, et lühike „saada“ tuleks eraldi tükina. */
+    private val minSpeechMs: Int = 500,
+    private val emit: (Chunk) -> Unit,
+) {
     companion object {
         const val MIN_MS = 1500
         const val PAUSE_MS = 420
@@ -87,7 +94,7 @@ class Chunker(private val emit: (Chunk) -> Unit) {
         const val PREROLL_MS = 300
     }
 
-    private val capacity = SAMPLE_RATE * (MAX_MS / 1000 + 2)
+    private val capacity = SAMPLE_RATE * (maxMs / 1000 + 2)
     private val buf = ShortArray(capacity)
     private var len = 0
     private val rms = FloatArray(capacity / FRAME + 1)
@@ -119,18 +126,27 @@ class Chunker(private val emit: (Chunk) -> Unit) {
         val lenMs = frames * 30
         when {
             speechFrames == 0 && lenMs >= 2000 -> dropSilence()
-            lenMs >= MIN_MS && silenceRun * 30 >= PAUSE_MS && speechFrames * 30 >= 500 -> {
+            lenMs >= minMs && silenceRun * 30 >= pauseMs && speechFrames * 30 >= minSpeechMs -> {
                 val keep = (silenceRun - 8).coerceAtLeast(0) // jäta ~240 ms vaikust tüki lõppu
                 cut(frames - keep)
             }
-            lenMs >= MAX_MS -> cut(quietestFrame(frames - 3000 / 30, frames))
+            lenMs >= maxMs -> cut(quietestFrame(frames - 3000 / 30, frames))
         }
         return (r / 6000.0).coerceIn(0.0, 1.0).toFloat()
     }
 
     fun flush() {
-        if (speechFrames * 30 >= 500) cut(frames)
+        if (speechFrames * 30 >= minSpeechMs) cut(frames)
+        startSample += len
         len = 0
+        speechFrames = 0
+        silenceRun = 0
+    }
+
+    /** Pooleliolev kõne jooksva teksti jaoks; null = liiga vähe kõnet või lõplik tükk on kohe tulemas. */
+    fun pending(): Chunk? {
+        if (speechFrames * 30 < 700 || len == 0 || silenceRun * 30 >= maxOf(210, pauseMs - 400)) return null
+        return Chunk(startSample * 1000 / SAMPLE_RATE, buf.copyOf(len))
     }
 
     private fun quietestFrame(from: Int, to: Int): Int {

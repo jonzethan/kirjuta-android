@@ -68,7 +68,7 @@ import java.util.Date
 
 /** Avaekraan: salvestiste nimekiri päevade kaupa + salvestusnupp + keelevalik. */
 @Composable
-fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> Unit) {
+fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> Unit, onDictation: () -> Unit = {}) {
     val ctx = LocalContext.current
     val s by AppState.state.collectAsState()
     var items by remember { mutableStateOf<List<SessionInfo>?>(null) }
@@ -90,6 +90,8 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
 
     Column(Modifier.fillMaxSize().gridBackground()) {
         TopBar(recording = s.recording) {
+            ActionChip("DIKTEERI") { onDictation() }
+            Spacer(Modifier.width(8.dp))
             if (!busy && job == null) {
                 ActionChip("+ HELIFAIL") { picker.launch(arrayOf("audio/*")) }
                 Spacer(Modifier.width(10.dp))
@@ -172,13 +174,14 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
             Spacer(Modifier.height(18.dp))
             LangSwitch(lang, enabled = !busy) { lang = it; Settings.setLang(ctx, it) }
             Spacer(Modifier.height(18.dp))
-            RecordButton(recording = false, enabled = !busy && job == null, onClick = onRecord)
+            RecordButton(recording = false, enabled = !busy && job == null && !s.dictating, onClick = onRecord)
             Spacer(Modifier.height(10.dp))
             Text(
                 when {
                     s.error != null && !busy -> s.error!!
                     s.modelLoading -> "laadin mudelit…"
                     busy -> "salvestis käib"
+                    s.dictating -> "dikteerimine käib"
                     job != null -> "oota, fail on töös"
                     else -> "uus salvestis"
                 },

@@ -72,6 +72,41 @@ object Settings {
     /** Viimati valitud kõnelejate arv: 0 = ei erista, -1 = automaatne. */
     fun speakers(ctx: Context): Int = prefs(ctx).getInt("speakers", -1)
     fun setSpeakers(ctx: Context, n: Int) = prefs(ctx).edit().putInt("speakers", n).apply()
+
+    // dikteerimine
+    fun magicWords(ctx: Context): String = prefs(ctx).getString("dict_magic", "saada, send it") ?: ""
+    fun setMagicWords(ctx: Context, v: String) = prefs(ctx).edit().putString("dict_magic", v).apply()
+    fun stopWords(ctx: Context): String = prefs(ctx).getString("dict_stop", "lõpeta, stop dictation") ?: ""
+    fun setStopWords(ctx: Context, v: String) = prefs(ctx).edit().putString("dict_stop", v).apply()
+    /** Nii kaua ilma tuvastatud tekstita → dikteerimine lõpeb. */
+    fun dictSilenceSec(ctx: Context): Int = prefs(ctx).getInt("dict_silence", 30)
+    fun setDictSilenceSec(ctx: Context, v: Int) = prefs(ctx).edit().putInt("dict_silence", v).apply()
+    /** Pärast saatmist nii kaua ilma uue tekstita → lõpp. */
+    fun dictPostSendSec(ctx: Context): Int = prefs(ctx).getInt("dict_postsend", 6)
+    fun setDictPostSendSec(ctx: Context, v: Int) = prefs(ctx).edit().putInt("dict_postsend", v).apply()
+    /** Salvesta dikteerimised ka salvestiste nimekirja. */
+    fun saveDictations(ctx: Context): Boolean = prefs(ctx).getBoolean("dict_save", false)
+    fun setSaveDictations(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("dict_save", v).apply()
+    /** Helitugevus üles + alla korraga = dikteerimine sisse/välja. */
+    fun dictVolumeKeys(ctx: Context): Boolean = prefs(ctx).getBoolean("dict_keys", true)
+    fun setDictVolumeKeys(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("dict_keys", v).apply()
+
+    /** Dikteerimise keel (eraldi salvestamise keelest), vaikimisi eesti. */
+    fun dictLang(ctx: Context): String = prefs(ctx).getString("dict_lang", "et") ?: "et"
+    fun setDictLang(ctx: Context, v: String) = prefs(ctx).edit().putString("dict_lang", v).apply()
+    /** Arvsõnad numbriteks. */
+    fun dictDigits(ctx: Context): Boolean = prefs(ctx).getBoolean("dict_digits", true)
+    fun setDictDigits(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("dict_digits", v).apply()
+
+    /** Jooksev tekst ka lahtrisse (vaikimisi ainult indikaatorisse). */
+    fun dictLiveInField(ctx: Context): Boolean = prefs(ctx).getBoolean("dict_live", false)
+    fun setDictLiveInField(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("dict_live", v).apply()
+
+    /** Dikteerimise pikim kestus minutites. */
+    fun dictMaxMin(ctx: Context): Int = prefs(ctx).getInt("dict_max_min", 5)
+    fun setDictMaxMin(ctx: Context, v: Int) = prefs(ctx).edit().putInt("dict_max_min", v).apply()
+
+    fun list(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 }
 
 fun formatClock(ms: Long, forceHours: Boolean = false): String {
@@ -262,6 +297,8 @@ data class UiState(
     val levels: List<Float> = List(LEVELS) { 0f },
     val error: String? = null,
     val job: Job? = null,
+    /** Dikteerimine käib (salvestada samal ajal ei saa). */
+    val dictating: Boolean = false,
 ) {
     companion object {
         const val LEVELS = 56

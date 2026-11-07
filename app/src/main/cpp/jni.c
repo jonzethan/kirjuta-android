@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
 #include "whisper.h"
 
 #define TAG "KirjutaNative"
@@ -13,6 +14,26 @@
 static bool only_first_encode(struct whisper_context *ctx, struct whisper_state *state, void *user_data) {
     int *n = (int *) user_data;
     return (*n)++ == 0;
+}
+
+// Kordamise piir (sama mis Macis): kui tokeneid on eelarvest rohkem, luba ainult teksti lõpp (EOT).
+// Jooksva teksti katkestamine (dikteerimine): lõplik lause ei pea ootama.
+static volatile int g_abort = 0;
+static bool abort_cb(void *user_data) { return g_abort != 0; }
+
+JNIEXPORT void JNICALL
+Java_ee_kirjuta_offline_engine_WhisperNative_nativeSetAbort(JNIEnv *env, jclass clazz, jboolean on) {
+    g_abort = on ? 1 : 0;
+}
+
+struct token_budget { int budget; };
+static void budget_filter(struct whisper_context *ctx, struct whisper_state *state,
+                          const whisper_token_data *tokens, int n_tokens, float *logits, void *user_data) {
+    struct token_budget *b = (struct token_budget *) user_data;
+    if (n_tokens < b->budget) return;
+    const int eot = whisper_token_eot(ctx);
+    const int nv = whisper_n_vocab(ctx);
+    for (int i = 0; i < nv; i++) if (i != eot) logits[i] = -INFINITY;
 }
 
 JNIEXPORT jlong JNICALL
@@ -35,7 +56,8 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeFree(JNIEnv *env, jclass claz
 // Tagastab UTF-8 baidid (mitte jstring), et poolikud mitmebaidised märgid ei kukutaks JNI-d.
 JNIEXPORT jbyteArray JNICALL
 Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclass clazz, jlong ptr,
-                                                             jfloatArray audio, jint threads, jint audio_ctx, jstring lang, jint beam, jboolean single_pass) {
+                                                             jfloatArray audio, jint threads, jint audio_ctx, jstring lang, jint beam, jboolean single_pass,
+                                                             jint max_tokens, jfloat temp_inc) {
     struct whisper_context *ctx = (struct whisper_context *) ptr;
     if (!ctx) return NULL;
     const jsize n = (*env)->GetArrayLength(env, audio);
@@ -55,7 +77,7 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclas
     p.translate = false;
     p.no_context = true;
     p.no_timestamps = false;
-    p.temperature_inc = 0.0f; // ilma temperatuuri-kordusteta: ennustatav kiirus
+    p.temperature_inc = temp_inc; // 0 = ilma temperatuuri-kordusteta: ennustatav kiirus
     p.single_segment = false;
     p.print_realtime = false;
     p.print_progress = false;
@@ -67,6 +89,14 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclas
     if (single_pass) {
         p.encoder_begin_callback = only_first_encode;
         p.encoder_begin_callback_user_data = &encodes;
+    }
+
+    p.abort_callback = abort_cb;
+    p.abort_callback_user_data = NULL;
+    struct token_budget budget = { max_tokens };
+    if (max_tokens > 0) {
+        p.logits_filter_callback = budget_filter;
+        p.logits_filter_callback_user_data = &budget;
     }
 
     const int rc = whisper_full(ctx, p, data, n);
