@@ -169,6 +169,8 @@ fun DictationScreen(onBack: () -> Unit) {
                 "Dikteerimine lõpeb ka siis, kui ekraan kustub. Lõpetada saab ka: ↑+↓, „lõpeta“, rõnga puudutus või teavituse nupp „Lõpeta“.",
                 style = K.body.copy(fontSize = 12.sp, lineHeight = 17.sp, color = K.TextFaint)
             )
+            Spacer(Modifier.height(22.dp))
+            RingSettings(enabled)
             Spacer(Modifier.height(16.dp))
             SwitchRow("Salvesta dikteerimised ka salvestiste nimekirja", save) { save = it; Settings.setSaveDictations(ctx, it) }
             Spacer(Modifier.height(16.dp))
@@ -177,6 +179,63 @@ fun DictationScreen(onBack: () -> Unit) {
                 style = K.body.copy(fontSize = 12.sp, lineHeight = 17.sp, color = K.TextFaint)
             )
         }
+    }
+}
+
+/** Rõnga asukoht ja suurus pikslite kaupa; iga muudatuse järel on rõngas 4 s nähtav. */
+@Composable
+private fun RingSettings(serviceOn: Boolean) {
+    val ctx = LocalContext.current
+    var dx by remember { mutableStateOf(Settings.ringDx(ctx)) }
+    var dy by remember { mutableStateOf(Settings.ringDy(ctx)) }
+    var size by remember { mutableStateOf(Settings.ringSize(ctx)) }
+    var touched by remember { mutableStateOf(0) }
+    LaunchedEffect(touched) {
+        if (touched == 0) return@LaunchedEffect
+        KirjutaAccessibility.previewRing(true)
+        delay(4000)
+        KirjutaAccessibility.previewRing(false)
+    }
+    androidx.compose.runtime.DisposableEffect(Unit) { onDispose { KirjutaAccessibility.previewRing(false) } }
+    fun save(nx: Int, ny: Int, ns: Int) {
+        dx = nx.coerceIn(-200, 200); dy = ny.coerceIn(-200, 200); size = ns.coerceIn(-60, 100)
+        Settings.setRing(ctx, dx, dy, size)
+        touched++
+    }
+
+    Text("RÕNGAS ÜMBER KAAMERA", style = K.label.copy(fontSize = 10.sp))
+    Spacer(Modifier.height(4.dp))
+    Text(
+        if (serviceOn) "Nupud liigutavad 1 piksli kaupa. Rõngas on pärast vajutust 4 s nähtav."
+        else "Eelvaate jaoks peab hõlbustusteenus sees olema.",
+        style = K.body.copy(fontSize = 12.sp, lineHeight = 17.sp, color = if (serviceOn) K.TextFaint else K.Rec)
+    )
+    Spacer(Modifier.height(8.dp))
+    StepRow("PAREMALE", dx, { save(dx - 1, dy, size) }, { save(dx + 1, dy, size) }, "←", "→")
+    Spacer(Modifier.height(6.dp))
+    StepRow("ALLA", dy, { save(dx, dy - 1, size) }, { save(dx, dy + 1, size) }, "↑", "↓")
+    Spacer(Modifier.height(6.dp))
+    StepRow("SUURUS", size, { save(dx, dy, size - 1) }, { save(dx, dy, size + 1) }, "−", "+")
+    Spacer(Modifier.height(8.dp))
+    Row {
+        ActionChip("NÄITA") { touched++ }
+        Spacer(Modifier.width(8.dp))
+        ActionChip("TAASTA VAIKIMISI") { save(0, 0, 0) }
+    }
+}
+
+@Composable
+private fun StepRow(label: String, value: Int, onMinus: () -> Unit, onPlus: () -> Unit, minus: String, plus: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, style = K.label.copy(color = K.Text), modifier = Modifier.weight(1f))
+        ActionChip(minus, onClick = onMinus)
+        Text(
+            (if (value > 0) "+" else "") + "$value px",
+            style = K.body.copy(fontSize = 15.sp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            modifier = Modifier.width(76.dp)
+        )
+        ActionChip(plus, onClick = onPlus)
     }
 }
 

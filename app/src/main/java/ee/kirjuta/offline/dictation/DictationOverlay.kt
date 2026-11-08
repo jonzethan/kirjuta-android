@@ -105,7 +105,7 @@ class DictationOverlay(
     /** Kaamera ava; arvutatakse uuesti ainult ekraani pööramisel. */
     private fun hole(): RectF? {
         val rot = runCatching { ctx.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY).rotation }.getOrDefault(0)
-        if (rot != holeRotation) { holeRotation = rot; holeCache = computeHole() }
+        if (rot != holeRotation) { holeRotation = rot; holeCache = computeHole(); ringOrigin = null }
         return holeCache
     }
 
@@ -127,28 +127,53 @@ class DictationOverlay(
         RectF(b.centerX() - dia / 2, b.centerY() - dia / 2, b.centerX() + dia / 2, b.centerY() + dia / 2)
     }.getOrNull()
 
+    /** Ekraani punkt, mis vastab akna x = 0, y = 0 (ei pruugi olla ekraani nurk); mõõdetakse esimesel näitamisel. */
+    private var ringOrigin: IntArray? = null
+    /** Seadetest rõnga eelvaade (dikteerimine ei käi). */
+    private var previewing = false
+
     private fun showRing(h: RectF) {
+        // kasutaja seadistus (Dikteerimine → Rõngas): nihe ja raadius pikslites
+        val sdx = Settings.ringDx(ctx); val sdy = Settings.ringDy(ctx)
+        val radius = maxOf(2f, maxOf(h.width(), h.height()) / 2f + Settings.ringSize(ctx))
         val margin = 7 * dp
-        val size = (maxOf(h.width(), h.height()) + 2 * margin).toInt()
-        ring.holeRadius = maxOf(h.width(), h.height()) / 2f
+        val size = (2 * radius + 2 * margin).toInt()
+        val sx = h.centerX() - RING_LEFT * dp + sdx - size / 2f // soovitud asukoht ekraanil
+        val sy = h.centerY() + RING_DOWN * dp + sdy - size / 2f
+        val o = ringOrigin ?: intArrayOf(0, 0)
+        val x = (sx - o[0]).toInt(); val y = (sy - o[1]).toInt()
+        val changed = ring.holeRadius != radius || ringParams.width != size || ringParams.x != x || ringParams.y != y
+        ring.holeRadius = radius
+        ringParams.width = size; ringParams.height = size; ringParams.x = x; ringParams.y = y
         if (!ringShown) {
-            ringParams.width = size; ringParams.height = size
-            ringParams.x = (h.centerX() - RING_LEFT * dp - size / 2f).toInt()
-            ringParams.y = (h.centerY() + RING_DOWN * dp - size / 2f).toInt()
             runCatching { wm.addView(ring, ringParams); ringShown = true; ringFixed = false }
             // kontrolli tegelikku asukohta (akna 0 ei pruugi olla ekraani 0) ja paranda üks kord
             ring.post {
                 if (!ringShown || ringFixed) return@post
                 ringFixed = true
                 val loc = IntArray(2); ring.getLocationOnScreen(loc)
-                val dx = (h.centerX() - RING_LEFT * dp - size / 2f).toInt() - loc[0]
-                val dy = (h.centerY() + RING_DOWN * dp - size / 2f).toInt() - loc[1]
+                ringOrigin = intArrayOf(loc[0] - ringParams.x, loc[1] - ringParams.y)
+                val dx = sx.toInt() - loc[0]; val dy = sy.toInt() - loc[1]
                 if (dx != 0 || dy != 0) {
                     ringParams.x += dx; ringParams.y += dy
                     runCatching { wm.updateViewLayout(ring, ringParams) }
                 }
             }
+        } else if (changed) {
+            ring.invalidate()
+            runCatching { wm.updateViewLayout(ring, ringParams) }
         }
+    }
+
+    /** Seadete eelvaade: näita rõngast (sinine, ei vilgu) ka siis, kui dikteerimine ei käi. */
+    fun previewRing(on: Boolean) {
+        previewing = on
+        if (Dictation.ui.value.phase != DictUi.Phase.IDLE) { hole()?.let { showRing(it) }; return }
+        val h = hole()
+        if (on && h != null) {
+            ring.color = ACCENT; ring.blinking = false
+            showRing(h); ring.invalidate()
+        } else removeRing()
     }
 
     private fun removeRing() {
@@ -157,7 +182,10 @@ class DictationOverlay(
     }
 
     fun render(s: DictUi) {
-        if (s.phase == DictUi.Phase.IDLE) { remove(); return }
+        if (s.phase == DictUi.Phase.IDLE) {
+            if (previewing) { removePill(); previewRing(true) } else remove()
+            return
+        }
         val isError = s.phase == DictUi.Phase.ERROR
         val color = when (s.phase) {
             DictUi.Phase.ERROR -> ORANGE

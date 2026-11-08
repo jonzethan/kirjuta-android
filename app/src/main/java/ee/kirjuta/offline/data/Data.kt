@@ -106,6 +106,13 @@ object Settings {
     fun dictMaxMin(ctx: Context): Int = prefs(ctx).getInt("dict_max_min", 5)
     fun setDictMaxMin(ctx: Context, v: Int) = prefs(ctx).edit().putInt("dict_max_min", v).apply()
 
+    /** Rõnga nihe kaamera ava suhtes pikslites (+ = paremale / alla) ja raadiuse muutus pikslites. */
+    fun ringDx(ctx: Context): Int = prefs(ctx).getInt("ring_dx", 0)
+    fun ringDy(ctx: Context): Int = prefs(ctx).getInt("ring_dy", 0)
+    fun ringSize(ctx: Context): Int = prefs(ctx).getInt("ring_size", 0)
+    fun setRing(ctx: Context, dx: Int, dy: Int, size: Int) =
+        prefs(ctx).edit().putInt("ring_dx", dx).putInt("ring_dy", dy).putInt("ring_size", size).apply()
+
     fun list(s: String) = s.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 }
 

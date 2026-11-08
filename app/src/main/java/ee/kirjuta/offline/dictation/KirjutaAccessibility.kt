@@ -35,7 +35,10 @@ class KirjutaAccessibility : AccessibilityService() {
         @Volatile var instance: KirjutaAccessibility? = null
             private set
 
-        private const val SHORTCUT = "accessibility_shortcut_target_service"
+        /** Seadetest: näita / peida rõnga eelvaade (rakendab ka uue nihke ja suuruse). Peab olema põhilõimes. */
+        fun previewRing(on: Boolean) { instance?.overlay?.previewRing(on) }
+
+        private const val SHORTCUT ="accessibility_shortcut_target_service"
 
         /**
          * Kas Androidi helitugevuse otsetee on aktiivne (siis püüab süsteem ↑+↓ ise kinni). NB! Puuduv väärtus (null)
