@@ -67,6 +67,7 @@ object Dictation {
     private const val TAG = "Dict"
     val ui = MutableStateFlow(DictUi())
     private val main = Handler(Looper.getMainLooper())
+    private var appCtx: Context? = null
 
     fun toggle(ctx: Context) {
         if (ui.value.active) stop() else start(ctx)
@@ -75,10 +76,11 @@ object Dictation {
     fun start(ctx: Context, testFile: File? = null) {
         if (ui.value.active) return
         AppLog.init(ctx.applicationContext)
+        appCtx = ctx.applicationContext
         val s = AppState.state.value
         val err = when {
             s.recording || s.finishing -> "Salvestamine käib – dikteerimine pole praegu võimalik"
-            s.job != null -> "Faili kirjutamine käib – oota, kuni see lõpeb"
+            s.job != null && !s.job.cancellable -> "Faili kirjutamine käib – oota, kuni see lõpeb"
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED ->
                 "Mikrofoni luba puudub: ava Kirjuta ja alusta korra salvestamist, et luba anda"
             ModelStore.find(ctx) == null -> "Mudel puudub – ava Kirjuta"
@@ -90,12 +92,14 @@ object Dictation {
         }
         ui.value = DictUi(phase = DictUi.Phase.LOADING)
         AppState.update { it.copy(dictating = true) }
+        ee.kirjuta.offline.RefineQueue.interrupt() // TÄPSUSTA jätkub pärast dikteerimist
         try {
             ContextCompat.startForegroundService(ctx, Intent(ctx, DictationService::class.java)
                 .setAction(DictationService.ACTION_START).putExtra("test_file", testFile?.absolutePath))
         } catch (e: Exception) {
             AppLog.i(TAG, "teenust ei saanud käivitada: $e")
             AppState.update { it.copy(dictating = false) }
+            ee.kirjuta.offline.RefineQueue.startNext(ctx.applicationContext)
             fail("Androidi piirang: mikrofoni teenust ei saanud taustalt käivitada (${e.javaClass.simpleName})")
         }
     }
@@ -141,6 +145,7 @@ object Dictation {
 
     internal fun ended() {
         AppState.update { it.copy(dictating = false) }
+        appCtx?.let { ee.kirjuta.offline.RefineQueue.startNext(it) }
         if (ui.value.phase != DictUi.Phase.ERROR) ui.value = DictUi()
     }
 

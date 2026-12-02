@@ -49,25 +49,30 @@ fun SessionList(
     onOpen: (File) -> Unit,
     onDelete: (SessionInfo) -> Unit,
     onTogglePin: (SessionInfo) -> Unit,
+    /** Märk: TÄPSUSTATUD / KIIRE / OOTAB / TÖÖS. */
+    status: (SessionInfo) -> String? = { null },
+    /** Otsingu vastete arv salvestise kohta (null = otsing pole aktiivne). */
+    matches: Map<String, Int>? = null,
 ) {
+    val rowExtra = RowExtra(status, matches)
     val pinned = list.filter { it.pinned }
     val byDay = list.filter { !it.pinned }.groupBy { Sessions.dayFormat.format(Date(it.startedAt)) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 12.dp)) {
         if (pinned.isNotEmpty()) {
             item(key = "h-pinned") { Header("▲ KINNITATUD", accent = true) }
             items(pinned, key = { it.dir.name }) {
-                SwipeRow(it, it.dir.name !in locked, onOpen, onDelete, onTogglePin)
+                SwipeRow(it, it.dir.name !in locked, onOpen, onDelete, onTogglePin, rowExtra)
             }
         }
         byDay.forEach { (day, sessions) ->
             item(key = "h-$day") { Header(day.uppercase()) }
             items(sessions, key = { it.dir.name }) {
-                SwipeRow(it, it.dir.name !in locked, onOpen, onDelete, onTogglePin)
+                SwipeRow(it, it.dir.name !in locked, onOpen, onDelete, onTogglePin, rowExtra)
             }
         }
         item(key = "hint") {
             Text(
-                "← kustuta · kinnita →",
+                if (matches != null) "${list.size} salvestist, ${matches.values.sum()} vastet" else "← kustuta · kinnita →",
                 style = K.stamp.copy(fontSize = 10.sp),
                 modifier = Modifier.fillMaxWidth().padding(top = 18.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -92,9 +97,10 @@ private fun SwipeRow(
     onOpen: (File) -> Unit,
     onDelete: (SessionInfo) -> Unit,
     onTogglePin: (SessionInfo) -> Unit,
+    extra: RowExtra,
 ) {
     if (!enabled) {
-        SessionRow(info, onOpen); return
+        SessionRow(info, onOpen, extra); return
     }
     val state = rememberDismissState(confirmValueChange = { v ->
         when (v) {
@@ -128,12 +134,14 @@ private fun SwipeRow(
                 )
             }
         },
-        dismissContent = { SessionRow(info, onOpen) }
+        dismissContent = { SessionRow(info, onOpen, extra) }
     )
 }
 
+class RowExtra(val status: (SessionInfo) -> String?, val matches: Map<String, Int>?)
+
 @Composable
-private fun SessionRow(it: SessionInfo, onOpen: (File) -> Unit) {
+private fun SessionRow(it: SessionInfo, onOpen: (File) -> Unit, extra: RowExtra) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -160,6 +168,8 @@ private fun SessionRow(it: SessionInfo, onOpen: (File) -> Unit) {
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Tag(if (it.lang == "en") "ENG" else "EST")
+            extra.status(it)?.let { st -> Tag(st, accent = st != "KIIRE") }
+            extra.matches?.get(it.dir.name)?.let { n -> Tag("$n vastet", accent = true) }
             if (it.speakers > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                 repeat(it.speakers.coerceAtMost(5)) { i ->
                     Box(Modifier.padding(start = 2.dp).size(5.dp).clip(CircleShape).background(speakerColor(i)))
@@ -171,11 +181,12 @@ private fun SessionRow(it: SessionInfo, onOpen: (File) -> Unit) {
 }
 
 @Composable
-private fun Tag(text: String) {
+private fun Tag(text: String, accent: Boolean = false) {
     Text(
         text,
-        style = K.stamp.copy(fontSize = 9.sp),
-        modifier = Modifier.clip(RoundedCornerShape(4.dp)).border(1.dp, K.Line, RoundedCornerShape(4.dp))
+        style = K.stamp.copy(fontSize = 9.sp, color = if (accent) K.Accent else K.TextFaint),
+        modifier = Modifier.clip(RoundedCornerShape(4.dp))
+            .border(1.dp, if (accent) K.Accent.copy(alpha = 0.45f) else K.Line, RoundedCornerShape(4.dp))
             .padding(horizontal = 5.dp, vertical = 2.dp)
     )
 }

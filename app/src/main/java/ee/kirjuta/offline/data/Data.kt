@@ -56,7 +56,7 @@ data class SessionInfo(
 )
 
 /** Taustatöö (faili import või TÄPSUSTA) olek. */
-data class Job(val dir: File, val title: String, val phase: String, val progress: Float) {
+data class Job(val dir: File, val title: String, val phase: String, val progress: Float, val cancellable: Boolean = false) {
     companion object {
         const val DECODE = "decode"
         const val TRANSCRIBE = "transcribe"
@@ -67,9 +67,18 @@ data class Job(val dir: File, val title: String, val phase: String, val progress
 /** Kasutaja seaded (keel). */
 object Settings {
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("kirjuta", Context.MODE_PRIVATE)
+    /** "auto" | "et" | "en" */
     fun lang(ctx: Context): String = prefs(ctx).getString("lang", "et") ?: "et"
     fun setLang(ctx: Context, lang: String) = prefs(ctx).edit().putString("lang", lang).apply()
     /** Viimati valitud kõnelejate arv: 0 = ei erista, -1 = automaatne. */
+    /** Pärast salvestamist TÄPSUSTA automaatselt (telefonis ~0,5× heli pikkusest, seega vaikimisi väljas). */
+    fun autoRefine(ctx: Context): Boolean = prefs(ctx).getBoolean("auto_refine", false)
+    fun setAutoRefine(ctx: Context, v: Boolean) = prefs(ctx).edit().putBoolean("auto_refine", v).apply()
+
+    /** Taasesituse kiirus 0,5–2 (helikõrgus sama). */
+    fun playbackSpeed(ctx: Context): Float = prefs(ctx).getFloat("play_speed", 1f)
+    fun setPlaybackSpeed(ctx: Context, v: Float) = prefs(ctx).edit().putFloat("play_speed", v).apply()
+
     fun speakers(ctx: Context): Int = prefs(ctx).getInt("speakers", -1)
     fun setSpeakers(ctx: Context, n: Int) = prefs(ctx).edit().putInt("speakers", n).apply()
 
@@ -140,7 +149,22 @@ object Sessions {
     fun setLang(dir: File, lang: String) = File(dir, "lang").writeText(lang)
     fun title(dir: File): String? = File(dir, "title").takeIf { it.exists() }?.readText()?.trim()
     fun setTitle(dir: File, t: String) = File(dir, "title").writeText(t)
-    fun isRefined(dir: File) = File(dir, "segments.live.tsv").exists() || title(dir) != null
+    /**
+     * Täpsustatud = TÄPSUSTA on tehtud (reaalaja-tekst on varuks segments.live.tsv-s) või see on imporditud fail
+     * (import kirjutab kohe täpses režiimis; pealkiri = faili nimi). Dikteerimisel on pealkiri, aga tekst on kiire.
+     */
+    fun isRefined(dir: File): Boolean {
+        if (File(dir, "segments.live.tsv").exists()) return true
+        val t = title(dir) ?: return false
+        return t != DICTATION_TITLE
+    }
+    const val DICTATION_TITLE = "Dikteerimine"
+
+    /** Katkestatud TÄPSUSTA: reaalaja-tekst tagasi. */
+    fun restoreLiveSegments(dir: File) {
+        val live = File(dir, "segments.live.tsv")
+        if (live.exists()) { segFile(dir).delete(); live.renameTo(segFile(dir)) }
+    }
 
     /** TÄPSUSTA: reaalajas tehtud tekst jääb varuks, uus tekst kirjutatakse nullist. */
     fun archiveLiveSegments(dir: File) {
@@ -304,6 +328,8 @@ data class UiState(
     val levels: List<Float> = List(LEVELS) { 0f },
     val error: String? = null,
     val job: Job? = null,
+    /** TÄPSUSTA KÕIK: täpsustamata salvestised, mis ootavad järjekorras. */
+    val refineQueue: List<File> = emptyList(),
     /** Dikteerimine käib (salvestada samal ajal ei saa). */
     val dictating: Boolean = false,
 ) {
@@ -320,11 +346,13 @@ object AppState {
 object Share {
     private fun uri(ctx: Context, f: File): Uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
 
-    fun text(ctx: Context, dir: File, segs: List<Segment>) {
-        val f = File(dir, "kirjuta-${dir.name}.txt")
-        f.writeText(Sessions.plainText(dir, segs))
+    fun text(ctx: Context, dir: File, segs: List<Segment>) = export(ctx, dir, segs, Export.Format.TXT)
+
+    fun export(ctx: Context, dir: File, segs: List<Segment>, format: Export.Format) {
+        val f = File(dir, "kirjuta-${dir.name}${format.suffix}.${format.ext}")
+        f.writeText(Export.render(format, dir, segs))
         val i = Intent(Intent.ACTION_SEND)
-            .setType("text/plain")
+            .setType(format.mime)
             .putExtra(Intent.EXTRA_STREAM, uri(ctx, f))
             .putExtra(Intent.EXTRA_SUBJECT, "Kirjuta ${dir.name}")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -347,5 +375,80 @@ object Share {
         val cm = ctx.getSystemService(ClipboardManager::class.java)
         cm.setPrimaryClip(ClipData.newPlainText("Kirjuta", Sessions.plainText(dir, segs, withTimes = false)))
         Toast.makeText(ctx, "Tekst kopeeritud", Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Ekspordivormingud (Maci Export.swift port): TXT (ajatemplitega / ilma), Markdown, SRT, VTT. */
+object Export {
+    enum class Format(val label: String, val ext: String, val mime: String, val suffix: String = "") {
+        TXT("Tekst ajatemplitega (.txt)", "txt", "text/plain"),
+        TXT_PLAIN("Tekst ilma ajatempliteta (.txt)", "txt", "text/plain", "-puhas"),
+        MD("Markdown (.md)", "md", "text/markdown"),
+        SRT("Subtiitrid SRT (.srt)", "srt", "application/x-subrip"),
+        VTT("Subtiitrid WebVTT (.vtt)", "vtt", "text/vtt"),
+    }
+
+    fun displayTitle(dir: File) = Sessions.title(dir) ?: Sessions.displayFormat.format(Date(Sessions.startedAt(dir)))
+
+    fun render(f: Format, dir: File, segs: List<Segment>): String = when (f) {
+        Format.TXT -> Sessions.plainText(dir, segs, withTimes = true)
+        Format.TXT_PLAIN -> Sessions.plainText(dir, segs, withTimes = false)
+        Format.MD -> markdown(dir, segs)
+        Format.SRT -> subtitles(dir, segs, vtt = false)
+        Format.VTT -> subtitles(dir, segs, vtt = true)
+    }
+
+    fun markdown(dir: File, segs: List<Segment>): String = buildString {
+        val names = Sessions.speakerNames(dir)
+        append("# ${displayTitle(dir)}\n\n*Kirjuta · kestus ${formatClock(Sessions.durationMs(dir))} · ")
+        append(if (Sessions.lang(dir) == "en") "inglise" else "eesti").append(" keel*\n\n")
+        var last = -2
+        for (s in segs) {
+            if (s.speaker >= 0 && s.speaker == last) { setLength(length - 1); append(" ${s.text}\n"); continue }
+            append("\n`${formatClock(s.startMs)}` ")
+            if (s.speaker >= 0) append("**${Sessions.speakerName(names, s.speaker)}:** ")
+            append(s.text).append('\n')
+            last = s.speaker
+        }
+    }
+
+    fun subtitles(dir: File, segs: List<Segment>, vtt: Boolean): String = buildString {
+        val names = Sessions.speakerNames(dir)
+        fun ts(ms: Long) = "%02d:%02d:%02d%s%03d".format(ms / 3_600_000, ms / 60_000 % 60, ms / 1000 % 60, if (vtt) "." else ",", ms % 1000)
+        if (vtt) append("WEBVTT\n\n")
+        segs.forEachIndexed { i, s ->
+            if (!vtt) append("${i + 1}\n")
+            append("${ts(s.startMs)} --> ${ts(maxOf(s.endMs, s.startMs + 500))}\n")
+            if (s.speaker >= 0) {
+                val n = Sessions.speakerName(names, s.speaker)
+                append(if (vtt) "<v $n>${s.text}\n\n" else "$n: ${s.text}\n\n")
+            } else append("${s.text}\n\n")
+        }
+    }
+}
+
+/** Otsing: tõstu- ja täpitähe tundetu (Maci port). */
+object Search {
+    private val marks = Regex("\\p{Mn}+")
+
+    /** Normaliseeritud tekst; NFD + diakriitikute eemaldus ei muuda pikkust ühetäheliste märkide korral, seega indeksid klapivad. */
+    fun norm(s: String): String = marks.replace(java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD), "")
+
+    /** Vastete algused (normaliseerimata tekstis) – null, kui normaliseerimine muutis pikkust. */
+    fun ranges(text: String, query: String): List<IntRange> {
+        val q = norm(query.trim()); if (q.isEmpty()) return emptyList()
+        val t = norm(text); if (t.length != text.length) return emptyList()
+        val out = ArrayList<IntRange>()
+        var i = t.indexOf(q)
+        while (i >= 0) { out += i until i + q.length; i = t.indexOf(q, i + q.length) }
+        return out
+    }
+
+    fun count(text: String, query: String): Int {
+        val q = norm(query.trim()); if (q.isEmpty()) return 0
+        val t = norm(text)
+        var n = 0; var i = t.indexOf(q)
+        while (i >= 0) { n++; i = t.indexOf(q, i + q.length) }
+        return n
     }
 }

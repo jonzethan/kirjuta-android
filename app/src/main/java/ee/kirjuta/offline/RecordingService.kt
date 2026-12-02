@@ -28,6 +28,7 @@ import ee.kirjuta.offline.data.Segment
 import ee.kirjuta.offline.data.Sessions
 import ee.kirjuta.offline.data.UiState
 import ee.kirjuta.offline.engine.Engine
+import ee.kirjuta.offline.engine.LangTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,7 +88,7 @@ class RecordingService : Service() {
             AppState.update { it.copy(error = "Dikteerimine käib – lõpeta see enne salvestamist", recording = false) }
             shutdown(); return
         }
-        if (AppState.state.value.job != null) {
+        if (!RefineQueue.interrupt()) { // TÄPSUSTA katkestatakse ja jätkub hiljem; importi mitte
             AppState.update { it.copy(error = "Faili kirjutamine käib – oota, kuni see lõpeb", recording = false) }
             shutdown(); return
         }
@@ -100,18 +101,19 @@ class RecordingService : Service() {
 
         val dir = Sessions.create(this)
         val lang = ee.kirjuta.offline.data.Settings.lang(this)
-        Sessions.setLang(dir, lang)
+        val tracker = LangTracker(lang)
+        Sessions.setLang(dir, tracker.current)
         chunks = Channel(Channel.UNLIMITED)
         queuedSamples.set(0)
         running.set(true)
         AppState.update {
             it.copy(
-                recording = true, finishing = false, sessionDir = dir, segments = emptyList(), lang = lang,
+                recording = true, finishing = false, sessionDir = dir, segments = emptyList(), lang = tracker.current,
                 elapsedMs = 0, backlogMs = 0, error = null, levels = List(UiState.LEVELS) { 0f },
             )
         }
 
-        scope.launch { worker(model, dir, lang) }
+        scope.launch { worker(model, dir, tracker) }
         thread(name = "capture", priority = Thread.MAX_PRIORITY) { capture(dir) }
     }
 
@@ -181,7 +183,7 @@ class RecordingService : Service() {
         }
     }
 
-    private suspend fun worker(model: File, dir: File, lang: String) {
+    private suspend fun worker(model: File, dir: File, lang: LangTracker) {
         AppState.update { it.copy(modelLoading = true) }
         val ok = Engine.ensureLoaded(model)
         AppState.update { it.copy(modelLoading = false, modelError = if (ok) null else "Mudelit ei saanud laadida") }
@@ -204,7 +206,11 @@ class RecordingService : Service() {
                 queuedSamples.addAndGet(-merged.samples.size.toLong()); continue
             }
             AppState.update { it.copy(processing = true) }
-            val text = runCatching { Engine.transcribe(merged.toFloats(), lang) }
+            val floats = merged.toFloats()
+            // automaatne keel: tuvastus maksab telefonis ~1 s, seega mahajäämisel jäetakse eelmine keel
+            val l = runCatching { lang.resolve(floats, detect = queuedSamples.get() - merged.samples.size < 3L * SAMPLE_RATE) }.getOrDefault(lang.current)
+            lang.account(l, floats.size)
+            val text = runCatching { Engine.transcribe(floats, l) }
                 .onFailure { Log.e(TAG, "transcribe", it) }.getOrDefault(emptyList())
                 .joinToString(" ") { it.text }
             queuedSamples.addAndGet(-merged.samples.size.toLong())
@@ -212,13 +218,18 @@ class RecordingService : Service() {
             if (text.any { it.isLetterOrDigit() }) {
                 val seg = Segment(merged.startMs, merged.endMs, text)
                 Sessions.appendSegment(dir, seg)
-                AppState.update { it.copy(segments = it.segments + seg, processing = false, backlogMs = backlog) }
+                AppState.update { it.copy(segments = it.segments + seg, processing = false, backlogMs = backlog, lang = l) }
             } else {
                 AppState.update { it.copy(processing = false, backlogMs = backlog) }
             }
         }
+        Sessions.setLang(dir, lang.dominant)
         AppState.update { it.copy(finishing = false, processing = false, backlogMs = 0) }
         shutdown()
+        // täpne ülekirjutus taustal (seadetes AUTO-TÄPSUSTUS); muidu jätka järjekorda
+        if (ee.kirjuta.offline.data.Settings.autoRefine(this) && Sessions.durationMs(dir) >= 3000 && Sessions.loadSegments(dir).isNotEmpty()) {
+            RefineQueue.addFirst(applicationContext, dir)
+        } else RefineQueue.startNext(applicationContext)
     }
 
     private fun shutdown() {

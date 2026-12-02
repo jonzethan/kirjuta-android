@@ -13,7 +13,9 @@ object WhisperNative {
 
     @JvmStatic external fun nativeInit(path: String): Long
     @JvmStatic external fun nativeFree(ptr: Long)
-    @JvmStatic external fun nativeTranscribe(ptr: Long, audio: FloatArray, threads: Int, audioCtx: Int, lang: String, beam: Int, singlePass: Boolean, maxTokens: Int, tempInc: Float): ByteArray?
+    @JvmStatic external fun nativeTranscribe(ptr: Long, audio: FloatArray, threads: Int, audioCtx: Int, lang: String, beam: Int, singlePass: Boolean, maxTokens: Int, tempInc: Float, noSpeechThold: Float): ByteArray?
+    /** [p_et, p_en] heli esimese ≤ 6 s põhjal; null = ei õnnestunud. */
+    @JvmStatic external fun nativeDetect(ptr: Long, audio: FloatArray, threads: Int): FloatArray?
     @JvmStatic external fun nativeSystemInfo(): String
     /** true = katkesta käimasolev whisper_full (tagastab tühja tulemuse). */
     @JvmStatic external fun nativeSetAbort(on: Boolean)
@@ -24,9 +26,19 @@ object Engine {
     private const val TAG = "KirjutaBench"
     const val THREADS = 6 // Snapdragon 8 Gen 2 peal mõõdetult parim
 
-    private val dispatcher = Executors.newSingleThreadExecutor { r ->
+    private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "whisper").apply { priority = Thread.MAX_PRIORITY }
-    }.asCoroutineDispatcher()
+    }
+    private val dispatcher = executor.asCoroutineDispatcher()
+
+    /**
+     * Katkesta käimasolev TÄPSUSTA kõne (salvestamine/dikteerimine algab). Katkestuslipp võetakse maha
+     * whisperi lõimel kohe pärast käimasolevat kõnet, et see ei jääks järgmisele (nt dikteerimise) kõnele.
+     */
+    fun abortCurrent() {
+        WhisperNative.nativeSetAbort(true)
+        executor.execute { WhisperNative.nativeSetAbort(false) }
+    }
 
     private var ptr = 0L
     var modelName: String? = null
@@ -88,12 +100,26 @@ object Engine {
             tempInc = if (final) 0.5f else 0f /* telefonis max 3 katset (Macis 0.2) */, log = final).pieces
     }
 
-    /** Täpne režiim: ainult üks kodeerija käivitus; kutsuja jätkab järgmist akent kohast [Window.endMs]. */
-    suspend fun transcribeWindow(samples: FloatArray, lang: String): Window = transcribeImpl(samples, lang, accurate = true)
+    /**
+     * Täpne režiim (TÄPSUSTA, import; Maci Jobs.accurate port): üks kodeerija käivitus, greedy, sõnade eelarve,
+     * kordused / madal tõenäosus → sama koht uuesti temperatuuriga 0.2 (beam 2 + inc 0 tegi muusika kohal
+     * hallutsinatsioone ja jättis lõike vahele). Akent ei visata kunagi „vaikuseks“ (no_speech_thold 2).
+     * Kutsuja jätkab vajadusel kohast [Window.endMs].
+     */
+    suspend fun transcribeWindow(samples: FloatArray, lang: String): Window {
+        val seconds = samples.size / 16000.0
+        return transcribeImpl(samples, lang, accurate = true, maxTokens = (seconds * 12 + 40).toInt(), tempInc = 0.2f, noSpeechThold = 2f)
+    }
+
+    /** Eesti/inglise tõenäosused (eraldi whisperi olek, ~6 s aken). null = mudel pole laaditud või viga. */
+    suspend fun detect(samples: FloatArray): Pair<Float, Float>? = withContext(dispatcher) {
+        if (ptr == 0L) return@withContext null
+        WhisperNative.nativeDetect(ptr, samples, THREADS)?.let { it[0] to it[1] }
+    }
 
     private suspend fun transcribeImpl(
         samples: FloatArray, lang: String, accurate: Boolean,
-        ctxOverride: Int? = null, maxTokens: Int = 0, tempInc: Float = 0f, log: Boolean = true,
+        ctxOverride: Int? = null, maxTokens: Int = 0, tempInc: Float = 0f, log: Boolean = true, noSpeechThold: Float = 0f,
     ): Window = withContext(dispatcher) {
         check(ptr != 0L) { "Mudel pole laaditud" }
         if (ctxOverride == null) WhisperNative.nativeSetAbort(false) // dikteerimise katkestus ei tohi siia jääda
@@ -102,9 +128,9 @@ object Engine {
         val ctx = ctxOverride ?: if (accurate) {
             if (seconds >= 20.0) 0 else (seconds * 50 + 400).toInt().coerceAtLeast(768).let { if (it >= 1500) 0 else it }
         } else audioCtxFor(seconds)
-        val beam = if (accurate) 2 else 1
+        val beam = 1
         val t0 = System.currentTimeMillis()
-        val raw = WhisperNative.nativeTranscribe(ptr, samples, THREADS, ctx, lang, beam, accurate, maxTokens, tempInc)?.toString(Charsets.UTF_8) ?: ""
+        val raw = WhisperNative.nativeTranscribe(ptr, samples, THREADS, ctx, lang, beam, accurate, maxTokens, tempInc, noSpeechThold)?.toString(Charsets.UTF_8) ?: ""
         val pieces = ArrayList<Piece>()
         val seen = HashSet<String>()
         var cleaned = false
@@ -134,8 +160,15 @@ object TextCleaner {
         "thank you", "thanks for watching", "thank you for watching", "you", "bye",
     )
 
+    /** Subtiitrifailide moodi hallutsinatsioon: „* *01:30 - 01:29:* Mirko: Aitäh.“ */
+    private val subtitleJunk = Regex("\\d{1,2}:\\d{2}\\s*[-–]\\s*\\d{1,2}:\\d{2}|^\\s*\\*")
+    /** „Bat-Bat-Bat-…“ (kordamine ühe sõna sees). */
+    private val hyphenRepeat = Regex("\\b([\\p{L}\\p{N}]+)(?:-\\1\\b){2,}", RegexOption.IGNORE_CASE)
+
     fun clean(text: String): String {
         if (text.isBlank()) return ""
+        if (subtitleJunk.containsMatchIn(text)) return ""
+        val text = hyphenRepeat.replace(text, "\$1")
         // 1) sõnad võõra tähestikuga (kirillitsa, hangul jne) välja
         val words = text.split(Regex("\\s+")).filter { w -> w.none { Character.isLetter(it) && !isLatin(it) } }
         var t = words.joinToString(" ")

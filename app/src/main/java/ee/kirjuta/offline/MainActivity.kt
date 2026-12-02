@@ -35,7 +35,10 @@ class MainActivity : ComponentActivity() {
         @Volatile var visible = false
     }
 
-    override fun onStart() { super.onStart(); visible = true }
+    override fun onStart() {
+        super.onStart(); visible = true
+        RefineQueue.startNext(applicationContext) // taustalt alustamata jäänud järjekorra töö
+    }
     override fun onStop() { super.onStop(); visible = false }
 
     override fun onNewIntent(intent: android.content.Intent?) {
@@ -65,6 +68,7 @@ class MainActivity : ComponentActivity() {
             KirjutaTheme {
                 val s by AppState.state.collectAsState()
                 var modelCheck by remember { mutableIntStateOf(0) }
+                var query by remember { mutableStateOf("") }
                 // "home" | "live" | File (vana salvestis). Salvestamise ajal avaneb kohe "live".
                 var screen by remember { mutableStateOf<Any>(if (AppState.state.value.recording) "live" else "home") }
 
@@ -103,9 +107,10 @@ class MainActivity : ComponentActivity() {
                 when {
                     s.modelFile == null && !s.recording -> ModelMissingScreen(onImported = { modelCheck++ })
                     screen == "live" -> LiveScreen(onStop = toggle, onBack = { screen = "home" }, onOpen = { screen = it })
-                    screen is File -> SessionDetailScreen(screen as File, onBack = { screen = "home" })
+                    screen is File -> SessionDetailScreen(screen as File, onBack = { screen = "home" }, query = query)
                     screen == "dict" -> ee.kirjuta.offline.ui.DictationScreen(onBack = { screen = "home" })
-                    else -> HomeScreen(onRecord = toggle, onOpen = { screen = it }, onOpenLive = { screen = "live" }, onDictation = { screen = "dict" })
+                    else -> HomeScreen(onRecord = toggle, onOpen = { screen = it }, onOpenLive = { screen = "live" }, onDictation = { screen = "dict" },
+                        query = query, onQuery = { query = it })
                 }
             }
         }

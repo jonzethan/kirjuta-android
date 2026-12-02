@@ -14,7 +14,8 @@ set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
 
-set(WHISPER_DIR ${CMAKE_SOURCE_DIR}/../../../../../whisper.cpp)
+# whisper.cpp alammoodul (commit 482279b + patches/whisper-cpp-abort-callback.patch, vt scripts/fetch-deps.sh)
+set(WHISPER_DIR ${CMAKE_SOURCE_DIR}/../../../../vendor/whisper.cpp)
 add_subdirectory(${WHISPER_DIR} whisper-build)
 
 add_library(kirjuta SHARED jni.c)

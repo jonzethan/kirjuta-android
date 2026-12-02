@@ -41,6 +41,8 @@ fun SpeakerChoiceDialog(
     allowOff: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
+    /** „1“ = kõik üks kõneleja (KÕNELEJAD uuesti jagamisel). */
+    allowOne: Boolean = false,
 ) {
     val ctx = LocalContext.current
     val initial = Settings.speakers(ctx).let { if (!allowOff && it == 0) -1 else it }
@@ -48,6 +50,7 @@ fun SpeakerChoiceDialog(
     val options = buildList {
         if (allowOff) add(0 to "EI ERISTA")
         add(-1 to "AUTOMAATNE")
+        if (allowOne) add(1 to "1")
         (2..5).forEach { add(it to "$it") }
     }
     AlertDialog(
@@ -80,7 +83,7 @@ fun SpeakerChoiceDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { Settings.setSpeakers(ctx, choice); onConfirm(choice) }) {
+            TextButton(onClick = { if (choice != 1) Settings.setSpeakers(ctx, choice); onConfirm(choice) }) {
                 Text(confirmLabel, color = K.Accent)
             }
         },
@@ -106,6 +109,29 @@ fun RenameSpeakerDialog(current: String, onDismiss: () -> Unit, onSave: (String)
             )
         },
         confirmButton = { TextButton(onClick = { onSave(text) }) { Text("SALVESTA", color = K.Accent) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("LOOBU", color = K.TextDim) } }
+    )
+}
+
+/** Ekspordi: vorming → jagamine. */
+@Composable
+fun ExportDialog(onDismiss: () -> Unit, onPick: (ee.kirjuta.offline.data.Export.Format) -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = K.Surface,
+        title = { Text("EKSPORDI TEKST", style = K.label.copy(color = K.Text, fontSize = 13.sp, letterSpacing = 3.sp)) },
+        text = {
+            Column {
+                ee.kirjuta.offline.data.Export.Format.values().forEach { f ->
+                    Text(
+                        f.label, style = K.body.copy(fontSize = 15.sp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { onPick(f) }
+                            .padding(vertical = 12.dp, horizontal = 6.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text("LOOBU", color = K.TextDim) } }
     )
 }

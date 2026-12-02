@@ -65,10 +65,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Date
+import java.util.concurrent.ConcurrentHashMap
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.runtime.mutableIntStateOf
+import ee.kirjuta.offline.RefineQueue
+import ee.kirjuta.offline.data.Search
 
 /** Avaekraan: salvestiste nimekiri päevade kaupa + salvestusnupp + keelevalik. */
 @Composable
-fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> Unit, onDictation: () -> Unit = {}) {
+fun HomeScreen(
+    onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> Unit, onDictation: () -> Unit = {},
+    query: String = "", onQuery: (String) -> Unit = {},
+) {
     val ctx = LocalContext.current
     val s by AppState.state.collectAsState()
     var items by remember { mutableStateOf<List<SessionInfo>?>(null) }
@@ -87,6 +96,26 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
     var undo by remember { mutableStateOf<File?>(null) }
     LaunchedEffect(undo) { if (undo != null) { delay(5000); undo = null } }
     val locked = setOfNotNull(s.sessionDir?.name?.takeIf { busy }, job?.dir?.name)
+    var autoRefine by remember { mutableStateOf(Settings.autoRefine(ctx)) }
+    var askRefineAll by remember { mutableStateOf(false) }
+
+    // otsing kogu tekstist (tõstu- ja täpitähe tundetu); tekst loetakse failist üks kord
+    val textCache = remember { ConcurrentHashMap<String, Pair<Long, String>>() }
+    var matches by remember { mutableStateOf<Map<String, Int>?>(null) }
+    LaunchedEffect(query, items) {
+        val list = items
+        if (query.isBlank() || list == null) { matches = null; return@LaunchedEffect }
+        delay(150)
+        matches = withContext(Dispatchers.IO) {
+            list.associate { info ->
+                val stamp = File(info.dir, "segments.tsv").lastModified()
+                val text = textCache[info.dir.name]?.takeIf { it.first == stamp }?.second
+                    ?: (Sessions.loadSegments(info.dir).joinToString("\n") { it.text } + "\n" + (info.title ?: ""))
+                        .also { textCache[info.dir.name] = stamp to it }
+                info.dir.name to Search.count(text, query)
+            }.filterValues { it > 0 }
+        }
+    }
 
     Column(Modifier.fillMaxSize().gridBackground()) {
         TopBar(recording = s.recording) {
@@ -98,6 +127,7 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
             }
         }
         Divider()
+        if (!items.isNullOrEmpty() || query.isNotEmpty()) SearchField(query, onQuery)
 
         if (job != null) {
             Row(
@@ -111,6 +141,9 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(job.title, style = K.stamp.copy(color = K.TextDim), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (job.cancellable) {
+                    Text("PEATA", style = K.label.copy(color = K.TextDim), modifier = Modifier.clickable { RefineQueue.clear() }.padding(horizontal = 8.dp))
+                }
                 Text("AVA →", style = K.label.copy(color = K.Text))
             }
             if (job.progress >= 0f) LinearProgressIndicator(progress = job.progress, color = K.Accent, trackColor = K.Line, modifier = Modifier.fillMaxWidth().height(2.dp))
@@ -149,8 +182,21 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
                         textAlign = TextAlign.Center
                     )
                 }
+                matches != null && matches!!.isEmpty() -> Text(
+                    "„$query“ – vasteid pole", style = K.body.copy(color = K.TextFaint),
+                    modifier = Modifier.align(Alignment.Center)
+                )
                 else -> SessionList(
-                    list, locked, onOpen,
+                    matches?.let { m -> list.filter { it.dir.name in m } } ?: list, locked, onOpen,
+                    status = { info ->
+                        when {
+                            info.dir == job?.dir -> "TÖÖS"
+                            info.dir in s.refineQueue -> "OOTAB"
+                            info.refined -> "TÄPSUSTATUD"
+                            else -> "KIIRE"
+                        }
+                    },
+                    matches = matches,
                     onDelete = { info ->
                         items = list - info
                         scope.launch {
@@ -170,11 +216,26 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
         }
 
         Divider()
+        val unrefined = items?.let { RefineQueue.unrefined(it) }.orEmpty().filter { it != job?.dir && it !in s.refineQueue }
+        if (!items.isNullOrEmpty()) Row(
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SmallChip("AUTO-TÄPSUSTUS ${if (autoRefine) "SEES" else "VÄLJAS"}", accent = autoRefine) {
+                autoRefine = !autoRefine; Settings.setAutoRefine(ctx, autoRefine)
+            }
+            Spacer(Modifier.weight(1f))
+            when {
+                s.refineQueue.isNotEmpty() -> SmallChip("JÄRJEKORRAS ${s.refineQueue.size} · PEATA") { RefineQueue.clear() }
+                unrefined.isNotEmpty() -> SmallChip("TÄPSUSTA KÕIK (${unrefined.size})", accent = true) { askRefineAll = true }
+            }
+        }
+        Divider()
         Column(Modifier.fillMaxWidth().background(K.Bg), horizontalAlignment = Alignment.CenterHorizontally) {
             Spacer(Modifier.height(18.dp))
             LangSwitch(lang, enabled = !busy) { lang = it; Settings.setLang(ctx, it) }
             Spacer(Modifier.height(18.dp))
-            RecordButton(recording = false, enabled = !busy && job == null && !s.dictating, onClick = onRecord)
+            RecordButton(recording = false, enabled = !busy && (job == null || job.cancellable) && !s.dictating, onClick = onRecord)
             Spacer(Modifier.height(10.dp))
             Text(
                 when {
@@ -182,13 +243,34 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
                     s.modelLoading -> "laadin mudelit…"
                     busy -> "salvestis käib"
                     s.dictating -> "dikteerimine käib"
-                    job != null -> "oota, fail on töös"
+                    job != null && !job.cancellable -> "oota, fail on töös"
                     else -> "uus salvestis"
                 },
                 style = K.label.copy(fontSize = 10.sp, color = K.TextFaint)
             )
             Spacer(Modifier.height(22.dp))
         }
+    }
+
+    if (askRefineAll) {
+        val todo = items?.let { RefineQueue.unrefined(it) }.orEmpty().filter { it != job?.dir && it !in s.refineQueue }
+        val totalMs = todo.sumOf { Sessions.durationMs(it) }
+        AlertDialog(
+            onDismissRequest = { askRefineAll = false },
+            containerColor = K.Surface,
+            title = { Text("TÄPSUSTA KÕIK", style = K.label.copy(color = K.Text, fontSize = 13.sp, letterSpacing = 3.sp)) },
+            text = {
+                Text(
+                    "${todo.size} salvestist (${formatClock(totalMs)} heli) kirjutatakse ükshaaval täpsemalt üle – " +
+                        "kokku umbes ${formatClock(totalMs / 2)}. Salvestamine või dikteerimine katkestab töö, see jätkub hiljem.",
+                    style = K.body.copy(fontSize = 14.sp, lineHeight = 20.sp, color = K.TextDim)
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { askRefineAll = false; RefineQueue.addAll(ctx, todo) }) { Text("ALUSTA", color = K.Accent) }
+            },
+            dismissButton = { TextButton(onClick = { askRefineAll = false }) { Text("LOOBU", color = K.TextDim) } }
+        )
     }
 
     pendingUri?.let { uri ->
@@ -206,7 +288,49 @@ fun HomeScreen(onRecord: () -> Unit, onOpen: (File) -> Unit, onOpenLive: () -> U
 fun jobLabel(job: Job) = when (job.phase) {
     Job.DECODE -> "TEISENDAN"
     Job.DIARIZE -> "ERISTAN KÕNELEJAID"
-    else -> "KIRJUTAN"
+    else -> if (job.cancellable) "TÄPSUSTAN" else "KIRJUTAN"
+}
+
+@Composable
+fun SmallChip(label: String, accent: Boolean = false, onClick: () -> Unit) {
+    Text(
+        label,
+        style = K.label.copy(fontSize = 10.sp, color = if (accent) K.Accent else K.TextDim, letterSpacing = 1.sp),
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .border(1.dp, if (accent) K.Accent.copy(alpha = 0.5f) else K.Line, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 7.dp)
+    )
+}
+
+/** Otsingulahter salvestiste nimekirja kohal. */
+@Composable
+fun SearchField(query: String, onQuery: (String) -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .border(1.dp, if (query.isNotEmpty()) K.Accent.copy(alpha = 0.5f) else K.Line, RoundedCornerShape(10.dp))
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("⌕", style = K.label.copy(color = K.TextFaint, fontSize = 14.sp))
+        Spacer(Modifier.width(8.dp))
+        Box(Modifier.weight(1f)) {
+            if (query.isEmpty()) Text("otsi salvestistest…", style = K.body.copy(fontSize = 14.sp, color = K.TextFaint))
+            BasicTextField(
+                query, onQuery, singleLine = true,
+                textStyle = K.body.copy(fontSize = 14.sp, color = K.Text),
+                cursorBrush = SolidColor(K.Accent), modifier = Modifier.fillMaxWidth()
+            )
+        }
+        if (query.isNotEmpty()) Text(
+            "✕", style = K.label.copy(color = K.TextDim),
+            modifier = Modifier.clickable { onQuery("") }.padding(start = 10.dp)
+        )
+    }
 }
 
 /** Käimasolev salvestis: tekst jookseb, lainekuju, kell, stopp-nupp. Pärast lõppu ekspordinupud. */
@@ -232,6 +356,7 @@ fun LiveScreen(onStop: () -> Unit, onBack: () -> Unit, onOpen: (File) -> Unit) {
     val dirNow = s.sessionDir
     val player = if (!busy && dirNow != null) rememberPlayer(Sessions.audio(dirNow)) else null
     var refineAsk by remember { mutableStateOf(false) }
+    var exportAsk by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxSize().gridBackground()) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -278,7 +403,7 @@ fun LiveScreen(onStop: () -> Unit, onBack: () -> Unit, onOpen: (File) -> Unit) {
                 player?.let { PlayerBar(it) }
                 Spacer(Modifier.height(10.dp))
                 ActionsRow(
-                    onText = { Share.text(ctx, dir, s.segments) },
+                    onText = { exportAsk = true },
                     onAudio = { Share.audio(ctx, dir) },
                     onCopy = { Share.copy(ctx, dir, s.segments) },
                 )
@@ -308,10 +433,13 @@ fun LiveScreen(onStop: () -> Unit, onBack: () -> Unit, onOpen: (File) -> Unit) {
             }
         }
     }
+    if (exportAsk && dirNow != null) ExportDialog(onDismiss = { exportAsk = false }) { f ->
+        exportAsk = false; Share.export(ctx, dirNow, s.segments, f)
+    }
     if (refineAsk && dirNow != null) {
         SpeakerChoiceDialog(
             title = "TÄPSUSTA",
-            note = "Kogu heli kirjutatakse uuesti täis 30 s akende ja täpsema otsinguga (~0,5× heli pikkusest). Praegune tekst jääb varuks.",
+            note = REFINE_NOTE,
             confirmLabel = "ALUSTA", allowOff = true,
             onDismiss = { refineAsk = false },
             onConfirm = { n -> refineAsk = false; FileJobService.refine(ctx, dirNow, n); onOpen(dirNow) }
@@ -320,7 +448,7 @@ fun LiveScreen(onStop: () -> Unit, onBack: () -> Unit, onOpen: (File) -> Unit) {
 }
 
 @Composable
-fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
+fun SessionDetailScreen(dir: File, onBack: () -> Unit, query: String = "") {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st by AppState.state.collectAsState()
@@ -332,6 +460,10 @@ fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
     var confirmDelete by remember { mutableStateOf(false) }
     var ask by remember { mutableStateOf<String?>(null) } // "refine" | "diarize"
     var renaming by remember { mutableStateOf<Int?>(null) }
+    var exportAsk by remember { mutableStateOf(false) }
+    var q by remember(query) { mutableStateOf(query) }
+    val hits = remember(segments, q) { if (q.isBlank()) emptyList() else segments.indices.filter { Search.count(segments[it].text, q) > 0 } }
+    var hit by remember(hits) { mutableIntStateOf(0) }
     val player = rememberPlayer(Sessions.audio(dir))
     val active = activeSegmentStart(segments, player)
     BackHandler(onBack = onBack)
@@ -362,6 +494,26 @@ fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
             Divider()
         }
         val listState = rememberLazyListState()
+        if (q.isNotBlank()) {
+            Row(
+                Modifier.fillMaxWidth().background(K.Accent.copy(alpha = 0.06f)).padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "„$q“ · " + if (hits.isEmpty()) "vasteid pole" else "${hit + 1}/${hits.size}",
+                    style = K.label.copy(color = K.Accent), modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis
+                )
+                if (hits.size > 1) {
+                    Text("↑", style = K.label.copy(color = K.Text, fontSize = 16.sp),
+                        modifier = Modifier.clickable { hit = (hit - 1).mod(hits.size) }.padding(horizontal = 12.dp, vertical = 4.dp))
+                    Text("↓", style = K.label.copy(color = K.Text, fontSize = 16.sp),
+                        modifier = Modifier.clickable { hit = (hit + 1).mod(hits.size) }.padding(horizontal = 12.dp, vertical = 4.dp))
+                }
+                Text("✕", style = K.label.copy(color = K.TextDim), modifier = Modifier.clickable { q = "" }.padding(start = 8.dp, top = 4.dp, bottom = 4.dp))
+            }
+            Divider()
+        }
+        LaunchedEffect(hits, hit) { hits.getOrNull(hit)?.let { listState.scrollToItem(it) } }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
             items(segments.size, key = { segments[it].startMs }) { i ->
                 val seg = segments[i]
@@ -370,7 +522,8 @@ fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
                     seg, animate = false, active = seg.startMs == active,
                     onClick = { player.seek(seg.startMs, play = true) },
                     speakerLabel = if (newSpeaker) Sessions.speakerName(names, seg.speaker) else null,
-                    onSpeakerClick = { renaming = seg.speaker }
+                    onSpeakerClick = { renaming = seg.speaker },
+                    query = q, currentMatch = hits.getOrNull(hit) == i,
                 )
             }
         }
@@ -384,7 +537,7 @@ fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
         if (job?.phase != Job.DECODE) PlayerBar(player)
         Spacer(Modifier.height(10.dp))
         ActionsRow(
-            onText = { Share.text(ctx, dir, segments) },
+            onText = { exportAsk = true },
             onAudio = { Share.audio(ctx, dir) },
             onCopy = { Share.copy(ctx, dir, segments) },
         )
@@ -397,24 +550,31 @@ fun SessionDetailScreen(dir: File, onBack: () -> Unit) {
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "kestus ${formatClock(Sessions.durationMs(dir))} · ${if (Sessions.lang(dir) == "en") "inglise" else "eesti"} keel · ${segments.size} lõiku",
+            "kestus ${formatClock(Sessions.durationMs(dir))} · ${if (Sessions.lang(dir) == "en") "inglise" else "eesti"} keel · ${segments.size} lõiku · " +
+                when {
+                    job?.cancellable == true -> "täpsustan"
+                    dir in st.refineQueue -> "ootab täpsustamist"
+                    Sessions.isRefined(dir) -> "täpsustatud"
+                    else -> "kiire tekst"
+                },
             style = K.stamp, modifier = Modifier.align(Alignment.CenterHorizontally)
         )
         Spacer(Modifier.height(24.dp))
     }
 
+    if (exportAsk) ExportDialog(onDismiss = { exportAsk = false }) { f -> exportAsk = false; Share.export(ctx, dir, segments, f) }
     when (ask) {
         "refine" -> SpeakerChoiceDialog(
             title = "TÄPSUSTA",
-            note = "Kogu heli kirjutatakse uuesti täis 30 s akende ja täpsema otsinguga (~0,5× heli pikkusest). Praegune tekst jääb varuks.",
+            note = REFINE_NOTE,
             confirmLabel = "ALUSTA", allowOff = true,
             onDismiss = { ask = null },
             onConfirm = { n -> ask = null; FileJobService.refine(ctx, dir, n) }
         )
         "diarize" -> SpeakerChoiceDialog(
             title = "KÕNELEJAD",
-            note = "Tekst jääb samaks, lisatakse ainult kõnelejate sildid. Kui tead täpset arvu, vali see – tulemus on täpsem.",
-            confirmLabel = "ERISTA", allowOff = false,
+            note = "Tekst jääb samaks, muutuvad ainult kõnelejate sildid. Kui tead täpset arvu, vali see – laused rühmitatakse hääle järgi. 1 = kõik üks kõneleja.",
+            confirmLabel = "ERISTA", allowOff = false, allowOne = true,
             onDismiss = { ask = null },
             onConfirm = { n -> ask = null; FileJobService.diarize(ctx, dir, n) }
         )
@@ -496,3 +656,6 @@ fun ModelMissingScreen(onImported: () -> Unit) {
         }
     }
 }
+
+private const val REFINE_NOTE = "Kogu heli kirjutatakse kõnelõikude kaupa täpsemalt üle (~0,5× heli pikkusest). Praegune tekst jääb varuks. " +
+    "Salvestamine või dikteerimine katkestab töö."

@@ -85,6 +85,8 @@ class Chunker(
     private val maxMs: Int = MAX_MS,
     /** Vähim kõne hulk tükis. Dikteerimisel 200 ms, et lühike „saada“ tuleks eraldi tükina. */
     private val minSpeechMs: Int = 500,
+    /** Absoluutne kõnelävi (RMS). TÄPSUSTA kõnelõikude leidmisel 40, et vaikne kõne ei jääks vahele (nagu Macis). */
+    private val minLevel: Double = 120.0,
     private val emit: (Chunk) -> Unit,
 ) {
     companion object {
@@ -112,7 +114,7 @@ class Chunker(
         val r = sqrt(sum / FRAME)
         if (noiseFloor < 0) noiseFloor = r
         noiseFloor = if (r < noiseFloor) noiseFloor * 0.9 + r * 0.1 else noiseFloor + (r - noiseFloor) * 0.002
-        val speech = r > max(noiseFloor * 1.8, 120.0)
+        val speech = r > max(noiseFloor * 1.8, minLevel)
 
         val f = frames
         System.arraycopy(frame, 0, buf, len, FRAME)

@@ -31,6 +31,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import ee.kirjuta.offline.data.Search
+import ee.kirjuta.offline.data.Settings
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.graphics.Path
@@ -201,7 +209,7 @@ fun ActionsRow(onText: () -> Unit, onAudio: () -> Unit, onCopy: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
     ) {
-        ActionChip("TEKST ↗", onClick = onText)
+        ActionChip("EKSPORT ↗", onClick = onText)
         ActionChip("HELI ↗", onClick = onAudio)
         ActionChip("KOPEERI", onClick = onCopy)
     }
@@ -212,6 +220,8 @@ fun ActionsRow(onText: () -> Unit, onAudio: () -> Unit, onCopy: () -> Unit) {
 fun SegmentRow(
     seg: Segment, animate: Boolean, active: Boolean = false, onClick: (() -> Unit)? = null,
     speakerLabel: String? = null, onSpeakerClick: (() -> Unit)? = null,
+    /** Otsingusõna: vasted tõstetakse esile; [currentMatch] = see lõik on otsingus valitud. */
+    query: String = "", currentMatch: Boolean = false,
 ) {
     var shown by remember(seg.startMs, seg.text) { mutableIntStateOf(if (animate) 0 else seg.text.length) }
     LaunchedEffect(seg.startMs, seg.text) {
@@ -254,8 +264,22 @@ fun SegmentRow(
             style = K.stamp.copy(color = if (active) K.Accent else K.TextFaint),
             modifier = Modifier.width(52.dp).padding(top = 6.dp)
         )
-        Text(seg.text.take(shown), style = K.body)
+        val ranges = if (query.isBlank() || shown < seg.text.length) emptyList() else Search.ranges(seg.text, query)
+        if (ranges.isEmpty()) Text(seg.text.take(shown), style = K.body)
+        else Text(highlight(seg.text, ranges, currentMatch), style = K.body)
     }
+}
+
+private fun highlight(text: String, ranges: List<IntRange>, strong: Boolean): AnnotatedString = buildAnnotatedString {
+    var last = 0
+    for (r in ranges) {
+        append(text.substring(last, r.first))
+        withStyle(SpanStyle(background = K.Accent.copy(alpha = if (strong) 0.45f else 0.2f), color = K.Text)) {
+            append(text.substring(r.first, r.last + 1))
+        }
+        last = r.last + 1
+    }
+    append(text.substring(last))
 }
 
 /** Vilkuv kursor = "kuulan". */
@@ -298,10 +322,10 @@ fun Transcript(
 @Composable
 fun Divider() = Box(Modifier.fillMaxWidth().height(1.dp).background(K.Line))
 
-/** Keelevalik: liugur EST | ENG. */
+/** Keelevalik: liugur AUTO | EST | ENG (AUTO = eesti/inglise tuvastatakse lõigu kaupa). */
 @Composable
 fun LangSwitch(lang: String, enabled: Boolean, onChange: (String) -> Unit) {
-    val options = listOf("et" to "EST", "en" to "ENG")
+    val options = listOf("auto" to "AUTO", "et" to "EST", "en" to "ENG")
     val idx = options.indexOfFirst { it.first == lang }.coerceAtLeast(0)
     val itemW = 64.dp
     val offset by animateDpAsState(itemW * idx, label = "langThumb")
@@ -336,8 +360,21 @@ fun LangSwitch(lang: String, enabled: Boolean, onChange: (String) -> Unit) {
 }
 
 /** Lihtne helimängija salvestise jaoks. */
-class AudioPlayer(private val file: File) {
+class AudioPlayer(private val file: File, initialSpeed: Float = 1f) {
     private var mp: MediaPlayer? = null
+    /** Taasesituse kiirus 0,5–2× (helikõrgus jääb samaks). */
+    var speed by mutableFloatStateOf(initialSpeed)
+        private set
+
+    fun changeSpeed(v: Float) {
+        speed = v
+        mp?.let { if (it.isPlaying) applySpeed(it) }
+    }
+
+    // NB: playbackParams peatatud mängijale paneb selle mängima – seega ainult mängimise ajal
+    private fun applySpeed(p: MediaPlayer) {
+        runCatching { p.playbackParams = p.playbackParams.setSpeed(speed) }
+    }
     var playing by mutableStateOf(false)
         private set
     var posMs by mutableLongStateOf(0L)
@@ -362,7 +399,7 @@ class AudioPlayer(private val file: File) {
             p.pause(); playing = false
         } else {
             if (posMs >= durMs - 200) p.seekTo(0)
-            p.start(); playing = true
+            p.start(); applySpeed(p); playing = true
         }
     }
 
@@ -370,7 +407,7 @@ class AudioPlayer(private val file: File) {
         val p = ensure() ?: return
         p.seekTo(ms.toInt()); posMs = ms
         if (play && !p.isPlaying) {
-            p.start(); playing = true
+            p.start(); applySpeed(p); playing = true
         }
     }
 
@@ -385,7 +422,8 @@ class AudioPlayer(private val file: File) {
 
 @Composable
 fun rememberPlayer(file: File): AudioPlayer {
-    val p = remember(file.absolutePath, file.length()) { AudioPlayer(file) }
+    val ctx = LocalContext.current
+    val p = remember(file.absolutePath, file.length()) { AudioPlayer(file, Settings.playbackSpeed(ctx)) }
     DisposableEffect(p) { onDispose { p.release() } }
     LaunchedEffect(p, p.playing) {
         while (p.playing) {
@@ -442,8 +480,27 @@ fun PlayerBar(player: AudioPlayer, modifier: Modifier = Modifier) {
             modifier = Modifier.weight(1f).padding(horizontal = 8.dp)
         )
         Text(formatClock(player.durMs), style = K.stamp)
+        Spacer(Modifier.width(8.dp))
+        val ctx = LocalContext.current
+        Text(
+            speedLabel(player.speed),
+            style = K.label.copy(color = if (player.speed != 1f) K.Accent else K.TextDim, fontSize = 11.sp),
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .border(1.dp, if (player.speed != 1f) K.Accent.copy(alpha = 0.5f) else K.Line, RoundedCornerShape(8.dp))
+                .clickable {
+                    val next = SPEEDS[(SPEEDS.indexOf(player.speed) + 1).mod(SPEEDS.size)]
+                    player.changeSpeed(next); Settings.setPlaybackSpeed(ctx, next)
+                }
+                .padding(horizontal = 7.dp, vertical = 6.dp)
+        )
     }
 }
+
+private val SPEEDS = listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)
+
+fun speedLabel(v: Float): String =
+    (if (v == v.toInt().toFloat()) v.toInt().toString() else v.toString().trimEnd('0').replace('.', ',')) + "×"
 
 private val speakerPalette = listOf(
     Color(0xFF5EE6FF), Color(0xFFFFB547), Color(0xFFB48CFF), Color(0xFF6BE38F), Color(0xFFFF7AB8), Color(0xFF7AA2FF),

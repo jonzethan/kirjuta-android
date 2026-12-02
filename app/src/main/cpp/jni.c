@@ -48,16 +48,65 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeInit(JNIEnv *env, jclass claz
     return (jlong) ctx;
 }
 
+// Keeletuvastuse eraldi olek (exp_n_audio_ctx 300 = esimesed 6 s → kiire), nagu Maci kw_detect_et_en.
+static struct whisper_state *g_dstate = NULL;
+static struct whisper_context *g_dctx = NULL;
+
 JNIEXPORT void JNICALL
 Java_ee_kirjuta_offline_engine_WhisperNative_nativeFree(JNIEnv *env, jclass clazz, jlong ptr) {
-    if (ptr) whisper_free((struct whisper_context *) ptr);
+    if (!ptr) return;
+    if (g_dstate && g_dctx == (struct whisper_context *) ptr) {
+        whisper_free_state(g_dstate); g_dstate = NULL; g_dctx = NULL;
+    }
+    whisper_free((struct whisper_context *) ptr);
+}
+
+// Tagastab [p_et, p_en] või null. Kasutab kuni 6 s heli algusest.
+JNIEXPORT jfloatArray JNICALL
+Java_ee_kirjuta_offline_engine_WhisperNative_nativeDetect(JNIEnv *env, jclass clazz, jlong ptr, jfloatArray audio, jint threads) {
+    struct whisper_context *ctx = (struct whisper_context *) ptr;
+    if (!ctx) return NULL;
+    if (g_dstate && g_dctx != ctx) { whisper_free_state(g_dstate); g_dstate = NULL; }
+    if (!g_dstate) {
+        g_dstate = whisper_init_state(ctx);
+        if (!g_dstate) return NULL;
+        g_dctx = ctx;
+        // whisper_full seab oleku kodeerija akna (audio_ctx); tuvastus kasutab seda edaspidi
+        struct whisper_full_params p = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
+        p.n_threads = threads;
+        p.language = "et";
+        p.no_context = true;
+        p.print_realtime = false; p.print_progress = false; p.print_timestamps = false; p.print_special = false;
+        p.audio_ctx = 300;
+        static float zeros[16000];
+        whisper_full_with_state(ctx, g_dstate, p, zeros, 16000);
+    }
+    const jsize total = (*env)->GetArrayLength(env, audio);
+    const int maxn = 16000 * 6;
+    const int n = total > maxn ? maxn : total;
+    if (n <= 0) return NULL;
+    jfloat *data = (*env)->GetFloatArrayElements(env, audio, NULL);
+    const int rc = whisper_pcm_to_mel_with_state(ctx, g_dstate, data, n, threads);
+    (*env)->ReleaseFloatArrayElements(env, audio, data, JNI_ABORT);
+    if (rc != 0) return NULL;
+    const int nl = whisper_lang_max_id() + 1;
+    float *probs = calloc(nl, sizeof(float));
+    const int id = whisper_lang_auto_detect_with_state(ctx, g_dstate, 0, threads, probs);
+    jfloatArray out = NULL;
+    if (id >= 0) {
+        float r[2] = { probs[whisper_lang_id("et")], probs[whisper_lang_id("en")] };
+        out = (*env)->NewFloatArray(env, 2);
+        (*env)->SetFloatArrayRegion(env, out, 0, 2, r);
+    }
+    free(probs);
+    return out;
 }
 
 // Tagastab UTF-8 baidid (mitte jstring), et poolikud mitmebaidised märgid ei kukutaks JNI-d.
 JNIEXPORT jbyteArray JNICALL
 Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclass clazz, jlong ptr,
                                                              jfloatArray audio, jint threads, jint audio_ctx, jstring lang, jint beam, jboolean single_pass,
-                                                             jint max_tokens, jfloat temp_inc) {
+                                                             jint max_tokens, jfloat temp_inc, jfloat no_speech_thold) {
     struct whisper_context *ctx = (struct whisper_context *) ptr;
     if (!ctx) return NULL;
     const jsize n = (*env)->GetArrayLength(env, audio);
@@ -85,6 +134,7 @@ Java_ee_kirjuta_offline_engine_WhisperNative_nativeTranscribe(JNIEnv *env, jclas
     p.print_special = false;
     p.suppress_blank = true;
     p.audio_ctx = audio_ctx;
+    if (no_speech_thold > 0) p.no_speech_thold = no_speech_thold; // > 1 = akent ei visata kunagi "vaikuseks"
     int encodes = 0;
     if (single_pass) {
         p.encoder_begin_callback = only_first_encode;
