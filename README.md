@@ -31,19 +31,21 @@ Maci versioon: [kirjuta-mac](https://github.com/jonzethan/kirjuta-mac). Salvesti
 
 ## Paigaldamine
 
-1. Ehita äpp (vt allpool) ja paigalda:
-   `adb install -r app/build/outputs/apk/release/app-release.apk`.
-2. Lae alla mudel [`taltech-et-turbo-q4_0.bin`](#mudel) ja vali see äpi esimesel avamisel (**VALI MUDELIFAIL**)
-   või lükka arvutist:
-   `adb push taltech-et-turbo-q4_0.bin /sdcard/Android/data/ee.kirjuta.offline/files/models/`.
-3. Luba mikrofon ja teavitused.
-4. Dikteerimiseks: **Seaded → Hõlbustus → Kirjuta → sees**. Seaded on avaekraanil nupu **DIKTEERI** all.
+1. [Releases](../../releases) lehelt lae telefoni **`Kirjuta-….apk`** ja **`taltech-et-turbo-q4_0.bin`** (474 MB, mudel).
+2. Ava APK ja luba paigaldamine („Tundmatud allikad“ / „Install unknown apps“).
+3. Ava Kirjuta → **VALI MUDELIFAIL** → vali allalaaditud `taltech-et-turbo-q4_0.bin` (kopeeritakse äpi sisse, seda
+   tehakse ainult üks kord; pärast võib allalaaditud faili kustutada).
+4. Luba mikrofon ja teavitused.
+5. Dikteerimiseks: **Seaded → Hõlbustus → Kirjuta → sees**. Seaded on avaekraanil nupu **DIKTEERI** all.
+
+Arvutist: `adb install -r Kirjuta-….apk` ja
+`adb push taltech-et-turbo-q4_0.bin /sdcard/Android/data/ee.kirjuta.offline/files/models/`.
 
 ### Mudel
 
 TalTech [whisper-large-v3-turbo-et-verbatim](https://huggingface.co/TalTechNLP/whisper-large-v3-turbo-et-verbatim-2604),
-GGML-vormingus ja q4_0-ks kvantiseeritud (telefonis ~3× kiirem kui q5_0, kvaliteet sama). Selle saad teha
-whisper.cpp tööriistaga:
+GGML-vormingus ja q4_0-ks kvantiseeritud (telefonis ~3× kiirem kui q5_0, kvaliteet sama). Valmis fail on
+[Releases](../../releases) lehel; ise saab selle teha whisper.cpp tööriistaga:
 
 ```sh
 whisper-quantize ggml-model.bin taltech-et-turbo-q4_0.bin q4_0
